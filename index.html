@@ -11312,10 +11312,33 @@ body.modal-active .container > footer {
       ⬆ Import Backup
       <input type="file" id="importFileInput" accept=".json,application/json" onchange="importData(event)" style="display:none">
     </label>
+    <div style="width:1px;height:20px;background:var(--border)"></div>
+    <button class="btn-ghost btn-sm" onclick="_vossOpenSyncDiagnostics()" style="font-size:9px;opacity:0.6;padding:6px 16px" title="Open sync diagnostics panel — shows the last sync error, local-dirty state, and reset controls">⚙ Sync Diagnostics</button>
   </div>
   <div id="import-status" style="display:none;margin-top:10px;padding:8px 16px;border-radius:10px;font-size:10px;font-weight:600;max-width:480px;margin-left:auto;margin-right:auto"></div>
   <div id="last-backup-note" style="font-size:11px;color:var(--muted);margin-top:10px;font-weight:500;text-align:center;cursor:pointer" onclick="exportData()" title="Click to export a backup now"></div>
   <div style="font-size:9px;color:var(--muted2);margin-top:4px;font-style:italic">Export creates a complete backup of all data — portfolio, retirement, tax, budget, mortgage, and history. Import performs a full clear-and-replace restore.</div>
+</div>
+
+<!-- Sync Diagnostics modal — opened from the Data Controls footer. Shows
+     the live sync state, last captured error, bookkeeping timestamps,
+     and gives Force Sync / Reset / Copy actions. See the comment block
+     above _vossBuildSyncDiagnostics for the full rationale. -->
+<div id="voss-sync-diagnostics-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.78);z-index:9999;align-items:center;justify-content:center;padding:20px">
+  <div style="background:linear-gradient(180deg,rgba(225,235,250,0.14) 0%,rgba(160,180,210,0.03) 100%);border:1px solid rgba(200,215,240,0.22);max-width:620px;width:100%;padding:28px;border-radius:20px;backdrop-filter:blur(60px) saturate(200%);-webkit-backdrop-filter:blur(60px) saturate(200%);box-shadow:inset 0 1px 0 rgba(255,255,255,0.30),inset 0 -1px 0 rgba(0,0,0,0.30),0 16px 48px rgba(0,0,0,0.55);position:relative;max-height:85vh;overflow-y:auto">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
+      <div style="font-size:10px;letter-spacing:3px;text-transform:uppercase;color:var(--blue);font-weight:700">Sync Diagnostics</div>
+      <button onclick="_vossCloseSyncDiagnostics()" style="background:transparent;border:1px solid rgba(255,255,255,0.18);color:var(--muted);font-size:14px;width:28px;height:28px;border-radius:8px;cursor:pointer" title="Close">✕</button>
+    </div>
+    <div style="font-size:11px;color:var(--muted);line-height:1.5;margin-bottom:14px">Live state of cross-device sync. If both devices are stuck on "Sync Error", copy this report, use Force Sync, or Reset Sync State as a last resort. All actions here are safe for your data.</div>
+    <pre id="voss-sync-diagnostics-body" style="font-family:'SF Mono',Menaco,Consolas,monospace;font-size:11px;color:var(--white);background:rgba(0,0,0,0.35);border:1px solid rgba(255,255,255,0.08);padding:14px;border-radius:10px;white-space:pre-wrap;word-break:break-word;line-height:1.6;max-height:50vh;overflow-y:auto;user-select:text;-webkit-user-select:text">Loading…</pre>
+    <div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;margin-top:16px">
+      <button class="btn-ghost btn-sm" onclick="_vossCopySyncDiagnostics()" style="font-size:10px;padding:8px 16px" title="Copy the full diagnostic to clipboard — paste into a support thread">📋 Copy to Clipboard</button>
+      <button class="btn-ghost btn-sm" onclick="_vossForceSyncFromDiagnostics()" style="font-size:10px;padding:8px 16px" title="Force an immediate pull from Supabase">↻ Force Sync</button>
+      <button class="btn-danger btn-sm" onclick="_vossResetSyncState()" style="font-size:10px;padding:8px 16px" title="Clear sync bookkeeping flags and reload — your portfolio data is NOT touched">⚠ Reset Sync State</button>
+    </div>
+    <div style="font-size:10px;color:var(--muted2);margin-top:14px;font-style:italic;line-height:1.5">Reset Sync State clears only the two tracking timestamps (last-remote-seen and local-dirty). It does not touch portfolio, history, tax, budget, mortgage, or any other data on this device.</div>
+  </div>
 </div>
 
 <!-- Backup reminder modal — fires once per month on the 1st (or first visit afterwards) -->
@@ -12855,6 +12878,15 @@ let _vossSyncReady      = false;
 // state.
 let _vossSyncPushAllowed = false;
 let _vossSyncStatus     = 'idle';
+// Diagnostics capture. Populated whenever a push or pull errors so the
+// in-app Sync Diagnostics panel can show the actual failure reason
+// instead of just the generic "Sync Error" pill. Cleared on a successful
+// sync so stale errors don't linger. Shape: { op, message, code, details, at }
+let _vossLastSyncError  = null;
+// Timestamp of the last successful push or pull. Shown in the diagnostics
+// panel so the user can see when sync last worked, not just the current
+// state. ISO string.
+let _vossLastSyncOkAt   = null;
 
 function _vossSyncSetStatus(status, label) {
   _vossSyncStatus = status;
@@ -12998,6 +13030,15 @@ async function _vossSyncPush() {
       .single();
     if (error) {
       console.warn('[Voss Sync] push error:', error);
+      // Capture for the in-app diagnostics panel. Supabase error objects
+      // carry message/code/details/hint; we normalise to a flat shape.
+      _vossLastSyncError = {
+        op: 'push',
+        message: error.message || String(error),
+        code: error.code || '',
+        details: error.details || error.hint || '',
+        at: new Date().toISOString(),
+      };
       _vossSyncSetStatus('error');
       return;
     }
@@ -13005,9 +13046,20 @@ async function _vossSyncPush() {
       try { localStorage.setItem(VOSS_SYNC_LAST_REMOTE_KEY, data.updated_at); } catch (e) {}
     }
     try { localStorage.removeItem(VOSS_SYNC_LOCAL_DIRTY_KEY); } catch (e) {}
+    _vossLastSyncError = null;
+    _vossLastSyncOkAt = new Date().toISOString();
     _vossSyncSetStatus('synced');
   } catch (e) {
     console.warn('[Voss Sync] push failed:', e);
+    // Network-level exception (fetch rejected, DNS failure, CORS, aborted).
+    // Captured the same way as a server-side error for the diagnostics panel.
+    _vossLastSyncError = {
+      op: 'push',
+      message: (e && e.message) || String(e),
+      code: 'EXCEPTION',
+      details: (e && e.stack) ? String(e.stack).split('\n').slice(0, 3).join(' | ') : '',
+      at: new Date().toISOString(),
+    };
     _vossSyncSetStatus(navigator.onLine === false ? 'offline' : 'error');
   } finally {
     _vossSyncInFlight = false;
@@ -13069,6 +13121,13 @@ async function _vossSyncPull(opts = {}) {
 
     if (error) {
       console.warn('[Voss Sync] pull error:', error);
+      _vossLastSyncError = {
+        op: 'pull',
+        message: error.message || String(error),
+        code: error.code || '',
+        details: error.details || error.hint || '',
+        at: new Date().toISOString(),
+      };
       _vossSyncSetStatus('error');
       return;
     }
@@ -13133,9 +13192,18 @@ async function _vossSyncPull(opts = {}) {
       _vossSyncRehydrateUi();
       if (opts.userInitiated && typeof toast === 'function') toast('Updated from another device');
     }
+    _vossLastSyncError = null;
+    _vossLastSyncOkAt = new Date().toISOString();
     _vossSyncSetStatus('synced');
   } catch (e) {
     console.warn('[Voss Sync] pull failed:', e);
+    _vossLastSyncError = {
+      op: 'pull',
+      message: (e && e.message) || String(e),
+      code: 'EXCEPTION',
+      details: (e && e.stack) ? String(e.stack).split('\n').slice(0, 3).join(' | ') : '',
+      at: new Date().toISOString(),
+    };
     _vossSyncSetStatus(navigator.onLine === false ? 'offline' : 'error');
   } finally {
     _vossSyncInFlight = false;
@@ -13166,6 +13234,177 @@ function _vossSyncForce() {
     return;
   }
   _vossSyncPull({ userInitiated: true });
+}
+
+// ════════════════════════════════════════════════════════════════════
+// SYNC DIAGNOSTICS PANEL — v23
+// ════════════════════════════════════════════════════════════════════
+// Replaces the need to open browser devtools when sync misbehaves. Shows
+// the current status, the last captured error (push or pull), whether
+// Supabase loaded at all, online/offline state, local-dirty flag, and
+// the last remote timestamp we accepted. Lets the user force a sync,
+// reset the sync bookkeeping without losing data, and copy the whole
+// diagnostic to clipboard so it can be pasted into a support thread.
+//
+// Resetting sync state clears VOSS_SYNC_LAST_REMOTE_KEY and
+// VOSS_SYNC_LOCAL_DIRTY_KEY ONLY — all portfolio, history, tax, budget,
+// mortgage and other canonical data stays untouched. The next pull then
+// treats whatever is on the server as the truth, same as a fresh install.
+function _vossBuildSyncDiagnostics() {
+  // Collects the full diagnostic shape used by both the modal render and
+  // the "Copy to clipboard" button. Pulled out so the two stay in lockstep.
+  const supabaseLoaded = !!window._vossSupabase;
+  const disabled       = localStorage.getItem(VOSS_SYNC_DISABLED_KEY) === '1';
+  const lastRemoteAt   = localStorage.getItem(VOSS_SYNC_LAST_REMOTE_KEY) || '';
+  const localDirtyAt   = localStorage.getItem(VOSS_SYNC_LOCAL_DIRTY_KEY) || '';
+  return {
+    appVersion:     (typeof BLUEPRINT_VERSION === 'string') ? BLUEPRINT_VERSION : 'unknown',
+    time:           new Date().toISOString(),
+    online:         navigator.onLine,
+    supabaseLoaded,
+    syncDisabled:   disabled,
+    syncReady:      _vossSyncReady,
+    pushAllowed:    _vossSyncPushAllowed,
+    status:         _vossSyncStatus,
+    lastOkAt:       _vossLastSyncOkAt || '',
+    lastRemoteAt,
+    localDirtyAt,
+    lastError:      _vossLastSyncError,
+    row:            VOSS_SYNC_UUID,
+    table:          VOSS_SYNC_TABLE,
+    userAgent:      navigator.userAgent,
+  };
+}
+
+// Formats the diagnostic object as human-readable text for the modal
+// body and the clipboard payload. Keep each line scannable at a glance.
+function _vossFormatSyncDiagnostics(d) {
+  const yn = (b) => b ? 'yes' : 'no';
+  const fmtTime = (iso) => {
+    if (!iso) return '—';
+    try { return new Date(iso).toLocaleString('en-GB'); } catch (e) { return iso; }
+  };
+  const lines = [
+    `Voss Capital Sync Diagnostics`,
+    `Captured: ${fmtTime(d.time)}`,
+    `App version: ${d.appVersion}`,
+    ``,
+    `── Status ──────────────────`,
+    `Current status:     ${d.status}`,
+    `Online:             ${yn(d.online)}`,
+    `Supabase loaded:    ${yn(d.supabaseLoaded)}`,
+    `Sync disabled:      ${yn(d.syncDisabled)}`,
+    `Sync ready:         ${yn(d.syncReady)}`,
+    `Push allowed:       ${yn(d.pushAllowed)}`,
+    ``,
+    `── Timestamps ──────────────`,
+    `Last successful:    ${fmtTime(d.lastOkAt)}`,
+    `Last remote seen:   ${fmtTime(d.lastRemoteAt)}`,
+    `Local dirty since:  ${fmtTime(d.localDirtyAt)}`,
+    ``,
+    `── Last error ──────────────`,
+  ];
+  if (d.lastError) {
+    lines.push(`Operation:          ${d.lastError.op || '—'}`);
+    lines.push(`Time:               ${fmtTime(d.lastError.at)}`);
+    lines.push(`Code:               ${d.lastError.code || '—'}`);
+    lines.push(`Message:            ${d.lastError.message || '—'}`);
+    if (d.lastError.details) lines.push(`Details:            ${d.lastError.details}`);
+  } else {
+    lines.push(`No error captured since last successful sync.`);
+  }
+  lines.push(``);
+  lines.push(`── Config ──────────────────`);
+  lines.push(`Row UUID:           ${d.row}`);
+  lines.push(`Table:              ${d.table}`);
+  lines.push(``);
+  lines.push(`User agent: ${d.userAgent}`);
+  return lines.join('\n');
+}
+
+// Opens the diagnostics modal. Builds the body fresh each time so the
+// values shown are current — the sync state changes every ~10s and we
+// don't want a stale view.
+function _vossOpenSyncDiagnostics() {
+  const modal = document.getElementById('voss-sync-diagnostics-modal');
+  const body  = document.getElementById('voss-sync-diagnostics-body');
+  if (!modal || !body) return;
+  const d = _vossBuildSyncDiagnostics();
+  body.textContent = _vossFormatSyncDiagnostics(d);
+  modal.style.display = 'flex';
+}
+
+function _vossCloseSyncDiagnostics() {
+  const modal = document.getElementById('voss-sync-diagnostics-modal');
+  if (modal) modal.style.display = 'none';
+}
+
+// Clipboard copy with a visible toast confirmation. Falls back to a
+// textarea select-and-execCommand path for Safari on older iOS where
+// the Clipboard API may be blocked outside secure contexts.
+function _vossCopySyncDiagnostics() {
+  const text = _vossFormatSyncDiagnostics(_vossBuildSyncDiagnostics());
+  const done = () => {
+    if (typeof toast === 'function') toast('Diagnostics copied to clipboard');
+  };
+  const fail = () => {
+    if (typeof toast === 'function') toast('Could not copy — select the text in the panel and copy manually');
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => {
+      _vossCopyFallback(text) ? done() : fail();
+    });
+  } else {
+    _vossCopyFallback(text) ? done() : fail();
+  }
+}
+function _vossCopyFallback(text) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.top = '-1000px';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+// Forces an immediate pull and re-renders the diagnostic view a moment
+// later so the user can see whether the force succeeded. The pull itself
+// is debounced inside _vossSyncPull by the in-flight guard, so clicking
+// repeatedly is safe.
+function _vossForceSyncFromDiagnostics() {
+  if (typeof _vossSyncForce === 'function') _vossSyncForce();
+  // Re-render shortly after the pull should have returned so the panel
+  // reflects whichever status landed. 1.5s covers the typical round trip.
+  setTimeout(() => {
+    const body = document.getElementById('voss-sync-diagnostics-body');
+    if (body) body.textContent = _vossFormatSyncDiagnostics(_vossBuildSyncDiagnostics());
+  }, 1500);
+}
+
+// Clears the two sync bookkeeping keys and reloads. Portfolio data is
+// NOT touched — only VOSS_SYNC_LAST_REMOTE_KEY and VOSS_SYNC_LOCAL_DIRTY_KEY.
+// The next pull then treats the server as canonical, same as a fresh install.
+function _vossResetSyncState() {
+  const confirmed = confirm(
+    'Reset sync bookkeeping?\n\n' +
+    'This clears the two sync-tracking flags only. Your portfolio, history, ' +
+    'tax, budget, mortgage and other data stays exactly as it is on this device.\n\n' +
+    'After reset, the page reloads and sync treats whatever is on the server as ' +
+    'the current truth. Use this when both devices are stuck in "Sync Error".'
+  );
+  if (!confirmed) return;
+  try { localStorage.removeItem(VOSS_SYNC_LAST_REMOTE_KEY); } catch (e) {}
+  try { localStorage.removeItem(VOSS_SYNC_LOCAL_DIRTY_KEY); } catch (e) {}
+  // Give the removal a moment to flush before reload.
+  setTimeout(() => { location.reload(); }, 150);
 }
 
 // Initialise sync. Called from the Supabase client's ready callback in
@@ -22879,22 +23118,42 @@ function _cdComputeBankStats(deposits) {
 }
 
 // Decide which bank should be "Next" given the per-bank stats.
-// Rules: (1) Never-used banks always beat used banks. (2) Among
-// never-used banks, the fixed order HSBC → Santander → Nationwide
-// wins. (3) Among used banks, the one with the oldest last-deposit
-// wins. (4) On date ties, the bank with the FEWEST deposits wins —
-// this actively favours the under-used bank when two have been
-// quiet for the same period. (5) On both date AND count ties,
-// fall back to the fixed HSBC → Santander → Nationwide order.
+// Rules: (1) Any bank whose rolling-12-month total is at or over
+// CD_CEILING is EXCLUDED from the recommendation — recommending a
+// bank with no headroom defeats the point of the rotation, since any
+// deposit there would push it further past the ceiling. (2) Never-used
+// banks always beat used banks (never-used can't be over-ceiling by
+// definition). (3) Among never-used banks, the fixed order
+// HSBC → Santander → Nationwide → Lloyds → NatWest wins. (4) Among
+// in-headroom used banks, the one with the oldest last-deposit wins.
+// (5) On date ties, the bank with the FEWEST deposits wins — this
+// actively favours the under-used bank when two have been quiet for
+// the same period. (6) On both date AND count ties, fall back to the
+// fixed CD_BANKS order. (7) Edge case: if every bank is at or over
+// the ceiling (nothing has headroom), fall back to the original
+// oldest-last-deposit logic across ALL banks so the user still gets
+// a recommendation, with the understanding that any deposit will push
+// the chosen bank further past its ceiling. In practice this almost
+// never happens because the rolling 12-month totals age out over time.
 function _cdComputeNextBank(stats) {
-  // First: any never-used banks?
-  const neverUsed = CD_BANKS.filter(b => stats[b].lastDate === null);
+  // Filter out any bank with no headroom. Over-ceiling banks are only
+  // reconsidered in the all-exhausted fallback at the bottom.
+  const hasHeadroom = (b) => (stats[b].last12mTotal || 0) < CD_CEILING;
+  const inHeadroom = CD_BANKS.filter(hasHeadroom);
+
+  // Which pool do we pick from? Normally the in-headroom pool; if
+  // somehow every bank is over the ceiling, fall back to the full
+  // list so the UI never shows a blank recommendation.
+  const pool = inHeadroom.length > 0 ? inHeadroom : CD_BANKS.slice();
+
+  // First priority within the pool: any never-used banks?
+  const neverUsed = pool.filter(b => stats[b].lastDate === null);
   if (neverUsed.length > 0) {
-    return neverUsed[0]; // Fixed order via CD_BANKS array
+    return neverUsed[0]; // Fixed order via CD_BANKS array (preserved by filter)
   }
-  // All banks used. Sort by (oldest date asc, then fewest count asc,
-  // then fixed bank order). The first entry wins.
-  const candidates = CD_BANKS.slice().sort((a, b) => {
+  // All banks in the pool are used. Sort by (oldest date asc, then
+  // fewest count asc, then fixed bank order). The first entry wins.
+  const candidates = pool.slice().sort((a, b) => {
     // Primary: oldest lastDate (earlier date = smaller = wins)
     if (stats[a].lastDate !== stats[b].lastDate) {
       return stats[a].lastDate < stats[b].lastDate ? -1 : 1;
