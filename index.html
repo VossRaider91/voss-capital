@@ -17330,6 +17330,99 @@ function renderHistory(filter='all') {
     histValueById[entry.id] = _computeHistoricalPortfolioValue(entry.timestamp, allHistorySorted);
   });
 
+  // ── Today-entry live-value override ────────────────────────────────
+  // _computeHistoricalPortfolioValue values each ticker at the SAVE-TIME
+  // price recorded on the latest history entry for that ticker. For
+  // today's entries this is stale the moment prices move — e.g. a -0.99%
+  // move during the day leaves the history card showing £348,010 (save
+  // time) while the main page hero shows £345,284 (live). Users expect
+  // the latest entry's Portfolio balance to match the hero figure.
+  //
+  // Fix: for any entry whose timestamp falls within TODAY (UK local), we
+  // recompute the balance using cumulative units × LIVE LS.PORTFOLIO
+  // prices + live legacy valuation. Past-date entries keep their
+  // historical reconstruction so Nov 11 entries still show what the
+  // portfolio was worth around Nov 11, not the current live total.
+  //
+  // If several of today's entries share a timestamp (common when the
+  // Edit form backdates them to a date-only picker which resolves to
+  // midnight), they naturally all end up at the same live total — which
+  // is correct, because they all describe the same end-of-day state.
+  (function _overrideTodayEntriesWithLiveValuation() {
+    try {
+      const _now = new Date();
+      const _todayStart = new Date(_now.getFullYear(), _now.getMonth(), _now.getDate()).getTime();
+      const _tomorrowStart = _todayStart + 24 * 60 * 60 * 1000;
+      const _portfolioLive = lsGet(LS.PORTFOLIO, []) || [];
+      // Build a live price lookup by ticker — collapsed across wrappers
+      // since the same ticker always holds the same market price.
+      const _livePriceByTicker = {};
+      _portfolioLive.forEach(h => {
+        if (!h || !h.ticker) return;
+        const p = parseFloat(h.price) || 0;
+        if (p > 0) _livePriceByTicker[h.ticker] = p;
+      });
+      // Nothing to do if we have no live prices to substitute.
+      if (Object.keys(_livePriceByTicker).length === 0) return;
+
+      // Compute a live valuation at a given as-of timestamp. Mirrors the
+      // cumulative-units walk in _computeHistoricalPortfolioValue but
+      // substitutes live prices for state[key].lastPrice AND values
+      // legacy holdings at their LS.PORTFOLIO.price fields (which are
+      // also the live prices the main page hero uses). Phantom legacy
+      // logic is deliberately omitted — it only applies to the
+      // historical reconstruction for dates before a phantom's sale.
+      function _liveValueAt(asOf) {
+        if (!asOf) return 0;
+        const eligible = allHistorySorted
+          .filter(e => e && e.timestamp && e.timestamp <= asOf && Array.isArray(e.funds));
+        const state = {};
+        eligible.forEach(entry => {
+          const wrapper = entry.wrapper || 'GIA';
+          const isSold = entry.type === 'sold';
+          entry.funds.forEach(f => {
+            if (!f.ticker) return;
+            const key = `${f.ticker}|${wrapper}`;
+            if (!state[key]) state[key] = { units: 0 };
+            const units = Math.abs(parseFloat(f.held) || 0);
+            if (isSold) {
+              state[key].units = Math.max(0, state[key].units - units);
+            } else {
+              state[key].units += units;
+            }
+          });
+        });
+        let total = 0;
+        Object.entries(state).forEach(([key, s]) => {
+          const ticker = key.split('|')[0];
+          const livePrice = _livePriceByTicker[ticker] || 0;
+          if (s.units > 0 && livePrice > 0) total += s.units * livePrice;
+        });
+        // Legacy (seeded) holdings at live prices — these are not in the
+        // history log, they live only in LS.PORTFOLIO.
+        _portfolioLive.forEach(h => {
+          if (!h || !h.seeded) return;
+          const units = parseFloat(h.shares) || 0;
+          const price = parseFloat(h.price) || 0;
+          if (units > 0 && price > 0) total += units * price;
+        });
+        return total;
+      }
+
+      filtered.forEach(entry => {
+        if (!entry || !entry.timestamp) return;
+        if (entry.timestamp >= _todayStart && entry.timestamp < _tomorrowStart) {
+          const liveVal = _liveValueAt(entry.timestamp);
+          if (liveVal > 0) histValueById[entry.id] = liveVal;
+        }
+      });
+    } catch (e) {
+      // Defensive — any failure here must not break history rendering.
+      // The original historical values from the loop above still apply.
+      console.warn('[renderHistory] live-value override failed:', e);
+    }
+  })();
+
   const renderedCards = filtered.map((entry, idx) => {
     // Sold entries get a special card
     if (entry.type === 'sold') {
