@@ -7355,13 +7355,17 @@ input[type="date"].cd-field {
     opacity: 0.85 !important;
   }
 
-  /* Layout: three buttons in an equal-width row with consistent gaps and
-     padding pulled in from the screen edges. Hides the desktop vertical
-     divider between Undo and Export (which created uneven spacing). */
+  /* Layout: four buttons wrap into a 2x2 grid on mobile — Undo and
+     Export on the top row, Import and Sync Diagnostics on the bottom.
+     The single-row desktop layout can't fit four labels at readable
+     mobile text sizes, so we allow wrap and let each button take a
+     half-row width. Hides the desktop vertical divider between Undo
+     and Export (which created uneven spacing when wrapped). */
   .data-controls-footer > div[style*="display:flex"] {
     padding-left: 12px !important;
     padding-right: 12px !important;
     gap: 8px !important;
+    flex-wrap: wrap !important;
   }
   .data-controls-footer > div[style*="display:flex"] > div[style*="width:1px"] {
     display: none !important;  /* drop the divider on mobile */
@@ -7369,13 +7373,16 @@ input[type="date"].cd-field {
   .data-controls-footer > div[style*="display:flex"] > #undoBtn,
   .data-controls-footer > div[style*="display:flex"] > .btn-ghost.btn-sm,
   .data-controls-footer > div[style*="display:flex"] > label.btn-ghost.btn-sm {
-    flex: 1 1 0 !important;
+    flex: 1 1 calc(50% - 4px) !important;
     min-width: 0 !important;
+    max-width: calc(50% - 4px) !important;
     padding-left: 8px !important;
     padding-right: 8px !important;
     text-align: center !important;
     justify-content: center !important;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   /* ── CALCULATOR — Budget / Drift / Checkboxes row stacks ──── */
