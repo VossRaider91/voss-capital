@@ -17119,13 +17119,29 @@ function _toggleTwrBreakdown() {
   panel.style.display = 'block';
 }
 
-function _computeHistoricalPortfolioValue(asOfTimestamp, allHistory) {
+function _computeHistoricalPortfolioValue(asOfTimestamp, allHistory, asOfId) {
   if (!asOfTimestamp || !Array.isArray(allHistory)) return 0;
 
   // Chronological pass: oldest first. We want cumulative units AT the
-  // as-of date, so include any entry whose timestamp is ≤ asOfTimestamp.
+  // as-of date, so include any entry whose timestamp is < asOfTimestamp,
+  // OR shares the same timestamp AND has an id ≤ the reference id (the
+  // tiebreaker). The tiebreaker lets sibling entries on the same day
+  // show progressive balances rather than all computing to the same
+  // end-of-day total. id is set to Date.now() on original save so it
+  // reflects save-event order even when the entry's displayed timestamp
+  // has been normalised to a date-only value (e.g. via the Edit form).
+  // Callers that don't need progression (TWR sub-period calcs, chart
+  // boundaries) pass no asOfId and get the original ≤ behaviour.
   const eligible = allHistory
-    .filter(e => e && e.timestamp && e.timestamp <= asOfTimestamp && Array.isArray(e.funds))
+    .filter(e => {
+      if (!e || !e.timestamp || !Array.isArray(e.funds)) return false;
+      if (e.timestamp < asOfTimestamp) return true;
+      if (e.timestamp === asOfTimestamp) {
+        if (asOfId == null) return true;
+        return (e.id || 0) <= asOfId;
+      }
+      return false;
+    })
     .sort((a, b) => a.timestamp - b.timestamp);
 
   // PRE-PASS: identify "phantom" sold entries. A sold entry whose ticker
@@ -17334,7 +17350,7 @@ function renderHistory(filter='all') {
     .filter(e => e && e.timestamp)
     .slice();
   filtered.forEach(entry => {
-    histValueById[entry.id] = _computeHistoricalPortfolioValue(entry.timestamp, allHistorySorted);
+    histValueById[entry.id] = _computeHistoricalPortfolioValue(entry.timestamp, allHistorySorted, entry.id);
   });
 
   // ── Today-entry live-value override ────────────────────────────────
@@ -17379,10 +17395,33 @@ function renderHistory(filter='all') {
       // also the live prices the main page hero uses). Phantom legacy
       // logic is deliberately omitted — it only applies to the
       // historical reconstruction for dates before a phantom's sale.
-      function _liveValueAt(asOf) {
-        if (!asOf) return 0;
+      function _liveValueAt(asOfTs, asOfId) {
+        if (!asOfTs) return 0;
+        // Eligibility: include every entry whose timestamp is strictly
+        // earlier, OR shares the same timestamp but has an id ≤ the
+        // reference entry's id. This is the tiebreaker that lets sibling
+        // entries on the same day show progressive balances. id is set
+        // to Date.now() when the entry is first saved, so it reliably
+        // reflects save-event order even when the entry's timestamp is
+        // later normalised (e.g. via the Edit form's date picker, which
+        // resolves a date to midnight and makes multiple same-day entries
+        // share a timestamp). Without this tiebreaker every sibling on
+        // the same day sees the SAME eligible set and therefore computes
+        // the SAME cumulative balance — which is exactly the symptom
+        // Voss flagged ("they stick at one figure").
         const eligible = allHistorySorted
-          .filter(e => e && e.timestamp && e.timestamp <= asOf && Array.isArray(e.funds));
+          .filter(e => {
+            if (!e || !e.timestamp || !Array.isArray(e.funds)) return false;
+            if (e.timestamp < asOfTs) return true;
+            if (e.timestamp === asOfTs) {
+              // Same-timestamp sibling. If caller provided a reference id,
+              // include only entries whose id is ≤ reference id; otherwise
+              // include everything at this timestamp.
+              if (asOfId == null) return true;
+              return (e.id || 0) <= asOfId;
+            }
+            return false;
+          });
         const state = {};
         eligible.forEach(entry => {
           const wrapper = entry.wrapper || 'GIA';
@@ -17419,7 +17458,7 @@ function renderHistory(filter='all') {
       filtered.forEach(entry => {
         if (!entry || !entry.timestamp) return;
         if (entry.timestamp >= _todayStart && entry.timestamp < _tomorrowStart) {
-          const liveVal = _liveValueAt(entry.timestamp);
+          const liveVal = _liveValueAt(entry.timestamp, entry.id);
           if (liveVal > 0) histValueById[entry.id] = liveVal;
         }
       });
