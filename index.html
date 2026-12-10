@@ -21869,7 +21869,7 @@ function _renderPerformanceHistory() {
     const meanPct    = completed.reduce((s, m) => s + m.pct,    0) / completed.length;
 
     const summaryCell = (label, fig, monthLabel) => {
-      const sign     = fig.change >= 0 ? '+' : ',';
+      const sign     = fig.change >= 0 ? '+' : '-';
       const pctSign  = fig.pct >= 0 ? '+' : '';
       const cls      = fig.change >= 0 ? 'pos' : 'neg';
       const figAmt   = `${sign}£${fmtNum(Math.round(Math.abs(fig.change)), 0)}`;
@@ -21890,7 +21890,7 @@ function _renderPerformanceHistory() {
     // 1-2 completed months: just show the most recent completed month
     // as a single-cell summary. Once we hit 3, the full triplet appears.
     const last = months[completedMonthKeys[0]];
-    const sign     = last.change >= 0 ? '+' : ',';
+    const sign     = last.change >= 0 ? '+' : '-';
     const pctSign  = last.pct >= 0 ? '+' : '';
     const cls      = last.change >= 0 ? 'pos' : 'neg';
     summaryHtml = `<div class="perf-summary-row perf-summary-single">
@@ -21911,7 +21911,7 @@ function _renderPerformanceHistory() {
         <span class="perf-history-figure neutral">,</span>
       </div>`;
     }
-    const sign     = fig.change >= 0 ? '+' : ',';
+    const sign     = fig.change >= 0 ? '+' : '-';
     const pctSign  = fig.pct >= 0 ? '+' : '';
     const cls      = fig.change >= 0 ? 'pos' : 'neg';
     const text     = `${sign}£${fmtNum(Math.round(Math.abs(fig.change)), 0)} (${pctSign}${fig.pct.toFixed(1)}%)`;
@@ -21946,7 +21946,7 @@ function _renderPerformanceHistory() {
     const meanPctY    = completedYears.reduce((s, y) => s + y.pct,    0) / completedYears.length;
 
     const summaryCellY = (label, fig, yearLabel) => {
-      const sign     = fig.change >= 0 ? '+' : ',';
+      const sign     = fig.change >= 0 ? '+' : '-';
       const pctSign  = fig.pct >= 0 ? '+' : '';
       const cls      = fig.change >= 0 ? 'pos' : 'neg';
       const figAmt   = `${sign}£${fmtNum(Math.round(Math.abs(fig.change)), 0)}`;
@@ -21965,7 +21965,7 @@ function _renderPerformanceHistory() {
     </div>`;
   } else if (completedYears.length > 0) {
     const last = completedYears[0];
-    const sign     = last.change >= 0 ? '+' : ',';
+    const sign     = last.change >= 0 ? '+' : '-';
     const pctSign  = last.pct >= 0 ? '+' : '';
     const cls      = last.change >= 0 ? 'pos' : 'neg';
     annualSummaryHtml = `<div class="perf-summary-row perf-summary-single">
@@ -21987,7 +21987,7 @@ function _renderPerformanceHistory() {
     yearsHtml = `<div class="perf-history-empty">Annual figures will appear here automatically once monthly data is captured. ${monthKeys.length === 0 ? 'Capture a month first by viewing the Monthly chart.' : 'Just keep capturing monthly data and the year totals will build up.'}</div>`;
   } else {
     yearsHtml = annualEntries.map(y => {
-      const sign     = y.change >= 0 ? '+' : ',';
+      const sign     = y.change >= 0 ? '+' : '-';
       const pctSign  = y.pct >= 0 ? '+' : '';
       const cls      = y.change >= 0 ? 'pos' : 'neg';
       const ytdBadge = y.isCurrent ? '<span class="perf-history-year-badge ytd">YTD</span>' : '';
