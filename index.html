@@ -21450,14 +21450,30 @@ function renderGrowthChart(type='monthly') {
   window._lastTwrResult = twrResult;
   window._lastTwrSinceLabel = firstPoint.isBaseline ? 'Baseline' : firstPoint.label;
 
-  // £ figure: change in unrealised gain (value over cost basis) since
-  // first point. This is more relatable than TWR's marketGain field for
-  // the user's mental model — it answers "how much paper gain has my
-  // held portfolio accumulated this period". The two figures will
-  // typically differ when sales happened during the period (the realised
-  // P&L from those sales is absorbed by the cost-base-not-shrinking-on-
-  // sale convention, so Δ-unrealised-gain stays clean).
-  const totalChange = marketGrowth - firstMarketGrowth;
+  // £ figure: the actual MARKET GAIN over the period, computed as
+  // (endValue − startValue − netContributions). This is the same figure
+  // the "Show maths" TWR panel displays as "Market Gain (£)" and it's
+  // the industry-standard money-weighted £ gain. When TWR is valid we
+  // use its marketGain field so the pill and the maths panel always
+  // tell the same story — users were confused by the pill showing
+  // "change in unrealised gain gap" (marketGrowth − firstMarketGrowth)
+  // because that figure doesn't match the maths panel and can be
+  // sharply negative while the chart visibly trends upward (the gap
+  // shrinks when contributions grow faster than embedded gain).
+  //
+  // Fallback to the old calc only when TWR couldn't run (e.g. missing
+  // history), which is the degenerate case where either figure would
+  // be unreliable anyway.
+  //
+  // Note the £ figure and the TWR % can legitimately have opposite
+  // signs — this is the classic money-weighted vs time-weighted return
+  // divergence. If markets moved against you during months when your
+  // contributions were largest, TWR can be positive while the £ gain
+  // is negative. Both numbers are correct and tell complementary
+  // stories about the same window.
+  const totalChange = twrResult.valid
+    ? twrResult.marketGain
+    : (marketGrowth - firstMarketGrowth);
   const totalChangePct = twrResult.valid
     ? (twrResult.twr * 100)
     : (latestContrib > 0 ? (totalChange / latestContrib * 100) : 0);
